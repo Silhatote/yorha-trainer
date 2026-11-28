@@ -15,14 +15,19 @@ pub enum CheatId {
     Range,
     Respawn,
     ItemCap,
+    AutoFish,
 }
 
+/// How many modules there are.
+pub const COUNT: usize = 5;
+
 impl CheatId {
-    pub const ALL: [CheatId; 4] = [
+    pub const ALL: [CheatId; COUNT] = [
         CheatId::AutoCollect,
         CheatId::Range,
         CheatId::Respawn,
         CheatId::ItemCap,
+        CheatId::AutoFish,
     ];
 }
 
@@ -99,6 +104,9 @@ pub fn install(id: CheatId, p: &Process, s: &Sigs, settings: &Values) -> Result<
         CheatId::Range => range(p, s, settings.range),
         CheatId::Respawn => respawn(p, s),
         CheatId::ItemCap => item_cap(p, s, settings.item_cap),
+        // Auto-fish changes no code: the trainer drives the Pod's state (see `fishing.rs`).
+        CheatId::AutoFish if s.auto_fish_ok() => Ok(Installed::new()),
+        CheatId::AutoFish => Err(missing()),
     }
 }
 
@@ -114,9 +122,11 @@ fn missing() -> String {
 }
 
 /// Skips the "chip level == -1" branch after getChipLevel(player, Auto-Collect Items) at both
-/// call sites in the dropped-item update.
+/// call sites in the dropped-item updates, and gives world items (which only wait to be
+/// picked up by hand) the same behavior.
 fn auto_collect(p: &Process, s: &Sigs) -> Result<Installed, String> {
-    let (Some(a), Some(b)) = (s.auto_collect_a, s.auto_collect_b) else {
+    let (Some(a), Some(b), Some(idle)) = (s.auto_collect_a, s.auto_collect_b, s.world_item_idle)
+    else {
         return Err(missing());
     };
     let mut c = Installed::new();
@@ -125,35 +135,87 @@ fn auto_collect(p: &Process, s: &Sigs) -> Result<Installed, String> {
             return c.fail(p, e);
         }
     }
+
+    // World items: at the entry of their on-ground handler, ask the item's own range check
+    // (vfunc 0x208, the one the drops use); in range, switch it to state 2 — the same
+    // "fly to the player and get collected" handler the drops use — and skip the handler.
+    let Some(mem) = p.alloc_near(idle, 0x1000) else {
+        return c.fail(p, "could not allocate memory in the game");
+    };
+    c.allocs.push(mem);
+    let mut asm = Asm::new(mem);
+    asm.bytes(&[0x51, 0x52]); //                             push rcx; push rdx
+    asm.bytes(&[0x48, 0x83, 0xEC, 0x28]); //                 sub rsp,28
+    asm.bytes(&[0x48, 0x8B, 0x01]); //                       mov rax,[rcx]
+    asm.bytes(&[0xFF, 0x90, 0x08, 0x02, 0x00, 0x00]); //     call [rax+208]  (in range?)
+    asm.bytes(&[0x48, 0x83, 0xC4, 0x28]); //                 add rsp,28
+    asm.bytes(&[0x5A, 0x59]); //                             pop rdx; pop rcx
+    asm.bytes(&[0x85, 0xC0]); //                             test eax,eax
+    asm.bytes(&[0x74]).rel8("orig"); //                      jz orig
+    asm.bytes(&[0xC7, 0x81, 0x70, 0x06, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00]); // mov [rcx+670],2
+    asm.bytes(&[0xC7, 0x81, 0x74, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]); // mov [rcx+674],0
+    asm.bytes(&[0xC7, 0x81, 0x78, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]); // mov [rcx+678],0
+    asm.bytes(&[0xC7, 0x81, 0x7C, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]); // mov [rcx+67C],0
+    asm.bytes(&[0xC3]); //                                   ret
+    asm.label("orig");
+    asm.bytes(&[0x40, 0x53]); //                             push rbx
+    asm.bytes(&[0x48, 0x81, 0xEC, 0x40, 0x01, 0x00, 0x00]); // sub rsp,140
+    asm.bytes(&[0xE9]).rel32(Target::Abs(idle + 9), 0); //   jmp back
+    let code = match asm.finish() {
+        Ok(code) => code,
+        Err(e) => return c.fail(p, e),
+    };
+    if !p.write(mem, &code) {
+        return c.fail(p, "could not write the hook");
+    }
+    let jump = match jmp_patch(idle, mem, 9) {
+        Ok(j) => j,
+        Err(e) => return c.fail(p, e),
+    };
+    if let Err(e) = c.patch(p, idle, &jump) {
+        return c.fail(p, e);
+    }
     Ok(c)
 }
 
-/// Points `addss xmm6,[4.0]` (the fixed part of the reach) at our own float, and skips the
-/// gate that ignores items whose model was unloaded for being far away.
+/// Points `addss xmm6,[4.0]` (the fixed part of the reach) at our own float in both item
+/// classes' range checks, and skips the gate that ignores items whose model was unloaded for
+/// being far away.
 fn range(p: &Process, s: &Sigs, value: f32) -> Result<Installed, String> {
-    let (Some(code), Some(gate)) = (s.range_code, s.model_gate) else {
+    let (Some(code), Some(code_b), Some(gate), Some(wait)) = (
+        s.range_code,
+        s.range_code_b,
+        s.model_gate,
+        s.item_b_load_wait,
+    ) else {
         return Err(missing());
     };
-    let site = code + 0x33;
+    let sites = [code + 0x33, code_b + 0xC8];
     let mut c = Installed::new();
-    let Some(var) = p.alloc_near(site, 0x1000) else {
+    let Some(var) = p.alloc_near(sites[0], 0x1000) else {
         return Err("could not allocate memory in the game".into());
     };
     c.allocs.push(var);
     p.write_f32(var, value);
     c.vars.range = Some(var);
 
-    let mut a = Asm::new(site);
-    a.bytes(&[0xF3, 0x0F, 0x58, 0x35])
-        .rel32(Target::Abs(var), 0); // addss xmm6,[var]
-    let code = match a.finish() {
-        Ok(code) => code,
-        Err(e) => return c.fail(p, e),
-    };
-    if let Err(e) = c.patch(p, site, &code) {
-        return c.fail(p, e);
+    for site in sites {
+        let mut a = Asm::new(site);
+        a.bytes(&[0xF3, 0x0F, 0x58, 0x35])
+            .rel32(Target::Abs(var), 0); // addss xmm6,[var]
+        let patch = match a.finish() {
+            Ok(code) => code,
+            Err(e) => return c.fail(p, e),
+        };
+        if let Err(e) = c.patch(p, site, &patch) {
+            return c.fail(p, e);
+        }
     }
     if let Err(e) = c.patch(p, gate + 0x0E, &[0x90; 6]) {
+        return c.fail(p, e);
+    }
+    // Far "It0001" items would wait forever for their resource before even checking.
+    if let Err(e) = c.patch(p, wait + 0x0E, &[0x90; 6]) {
         return c.fail(p, e);
     }
     Ok(c)

@@ -28,6 +28,8 @@ pub struct Settings {
     pub range_on: bool,
     pub respawn_on: bool,
     pub item_cap_on: bool,
+    pub auto_fish_on: bool,
+    pub fish_recast: bool,
     pub range: f32,
     pub item_cap: u32,
     pub respawn_auto: bool,
@@ -46,6 +48,8 @@ impl Default for Settings {
             range_on: false,
             respawn_on: false,
             item_cap_on: false,
+            auto_fish_on: false,
+            fish_recast: true,
             range: 100.0,
             item_cap: 9999,
             respawn_auto: true,
@@ -62,6 +66,7 @@ impl Settings {
             CheatId::Range => self.range_on,
             CheatId::Respawn => self.respawn_on,
             CheatId::ItemCap => self.item_cap_on,
+            CheatId::AutoFish => self.auto_fish_on,
         }
     }
 
@@ -71,6 +76,7 @@ impl Settings {
             CheatId::Range => self.range_on = on,
             CheatId::Respawn => self.respawn_on = on,
             CheatId::ItemCap => self.item_cap_on = on,
+            CheatId::AutoFish => self.auto_fish_on = on,
         }
     }
 

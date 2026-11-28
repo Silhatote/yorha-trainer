@@ -1,12 +1,14 @@
 //! The worker thread: finds the game, keeps the cheats in the state the UI asks for, runs the
-//! respawn monitor and reads the hotkeys. The UI only talks to it through `Shared`.
+//! respawn and fishing monitors and reads the hotkeys. The UI only talks to it through
+//! `Shared`.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::game::cheats::{self, CheatId, Installed, Values};
+use crate::game::cheats::{self, CheatId, Installed, Values, COUNT};
+use crate::game::fishing;
 use crate::game::process::{self, Process};
 use crate::game::respawn::{self, Monitor};
 use crate::game::sigs::Sigs;
@@ -32,6 +34,8 @@ pub enum LogKind {
     Spawned(u32),
     SpawnFailed(u32),
     SpawnSkipped(u32),
+    FishCaught,
+    FishRecast,
 }
 
 #[derive(Clone, Debug)]
@@ -43,9 +47,10 @@ pub struct LogEntry {
 /// What the UI wants.
 #[derive(Clone, Copy, Debug)]
 pub struct Wanted {
-    pub enabled: [bool; 4],
+    pub enabled: [bool; COUNT],
     pub values: Values,
     pub respawn: respawn::Options,
+    pub fish_recast: bool,
     pub hotkeys: bool,
 }
 
@@ -54,12 +59,13 @@ pub struct Shared {
     pub status: Status,
     pub wanted: Wanted,
     /// Which cheats are in the game right now.
-    pub active: [bool; 4],
+    pub active: [bool; COUNT],
     /// Which cheats this game version supports (all true until attached).
-    pub supported: [bool; 4],
+    pub supported: [bool; COUNT],
     pub log: VecDeque<LogEntry>,
     pub kills: u32,
     pub respawns: u32,
+    pub fish: u32,
     /// Hotkey toggles the UI must save (the worker flips `wanted.enabled` itself).
     pub toggled_by_hotkey: bool,
     respawn_last: bool,
@@ -90,11 +96,12 @@ impl Trainer {
         let shared = Arc::new(Mutex::new(Shared {
             status: Status::Waiting,
             wanted,
-            active: [false; 4],
-            supported: [true; 4],
+            active: [false; COUNT],
+            supported: [true; COUNT],
             log: VecDeque::new(),
             kills: 0,
             respawns: 0,
+            fish: 0,
             toggled_by_hotkey: false,
             respawn_last: false,
             quit: false,
@@ -135,6 +142,7 @@ struct Game {
     sigs: Sigs,
     installed: HashMap<CheatId, Installed>,
     monitor: Option<Monitor>,
+    fishing: Option<fishing::Monitor>,
     values: Option<Values>,
 }
 
@@ -145,6 +153,9 @@ impl Game {
                 m.stop(&self.p);
             }
             self.monitor = None;
+        }
+        if id == CheatId::AutoFish {
+            self.fishing = None;
         }
         if let Some(c) = self.installed.remove(&id) {
             c.remove(&self.p);
@@ -157,21 +168,23 @@ impl Game {
         }
     }
 
-    fn supported(&self) -> [bool; 4] {
-        [
-            self.sigs.auto_collect_ok(),
-            self.sigs.range_ok(),
-            self.sigs.respawn_ok(),
-            self.sigs.item_cap_ok(),
-        ]
+    fn supported(&self) -> [bool; COUNT] {
+        CheatId::ALL.map(|id| match id {
+            CheatId::AutoCollect => self.sigs.auto_collect_ok(),
+            CheatId::Range => self.sigs.range_ok(),
+            CheatId::Respawn => self.sigs.respawn_ok(),
+            CheatId::ItemCap => self.sigs.item_cap_ok(),
+            CheatId::AutoFish => self.sigs.auto_fish_ok(),
+        })
     }
 }
 
-const HOTKEYS: [(i32, Option<CheatId>); 5] = [
+const HOTKEYS: [(i32, Option<CheatId>); 6] = [
     (0x70, Some(CheatId::AutoCollect)), // F1
     (0x71, Some(CheatId::Range)),       // F2
     (0x72, Some(CheatId::Respawn)),     // F3
     (0x73, Some(CheatId::ItemCap)),     // F4
+    (0x74, Some(CheatId::AutoFish)),    // F5
     (0x75, None),                       // F6: respawn the last enemy killed
 ];
 
@@ -179,6 +192,33 @@ fn key_down(vk: i32) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     // SAFETY: reads the key state; no pointers involved.
     unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+}
+
+/// Hotkeys only count while the game is the window in front and no modifier is held, so
+/// F-keys pressed in other programs (or Alt+F4) don't toggle modules.
+fn hotkeys_allowed(game_pid: Option<u32>) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    const VK_SHIFT: i32 = 0x10;
+    const VK_CONTROL: i32 = 0x11;
+    const VK_MENU: i32 = 0x12;
+    const VK_LWIN: i32 = 0x5B;
+    const VK_RWIN: i32 = 0x5C;
+    let Some(game_pid) = game_pid else {
+        return false;
+    };
+    if [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+        .into_iter()
+        .any(key_down)
+    {
+        return false;
+    }
+    let mut pid = 0u32;
+    // SAFETY: reads the foreground window and its process id into a local.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    pid == game_pid
 }
 
 fn run(shared: Arc<Mutex<Shared>>) {
@@ -189,12 +229,13 @@ fn run(shared: Arc<Mutex<Shared>>) {
     loop {
         std::thread::sleep(Duration::from_millis(100));
 
-        // Hotkeys (edge-triggered).
+        // Hotkeys (edge-triggered, only with the game in front).
         let mut hotkey_toggles = Vec::new();
         let mut hotkey_respawn = false;
+        let allowed = hotkeys_allowed(game.as_ref().map(|g| g.p.pid));
         for (k, (vk, action)) in HOTKEYS.iter().enumerate() {
             let down = key_down(*vk);
-            if down && !keys_before[k] {
+            if down && !keys_before[k] && allowed {
                 match action {
                     Some(id) => hotkey_toggles.push(*id),
                     None => hotkey_respawn = true,
@@ -248,12 +289,13 @@ fn run(shared: Arc<Mutex<Shared>>) {
                 sigs,
                 installed: HashMap::new(),
                 monitor: None,
+                fishing: None,
                 values: None,
             };
             if let Ok(mut s) = shared.lock() {
                 s.status = Status::Attached { pid };
                 s.supported = g.supported();
-                s.active = [false; 4];
+                s.active = [false; COUNT];
                 s.push(LogKind::Attached(pid));
             }
             game = Some(g);
@@ -265,8 +307,8 @@ fn run(shared: Arc<Mutex<Shared>>) {
             game = None;
             if let Ok(mut s) = shared.lock() {
                 s.status = Status::Waiting;
-                s.active = [false; 4];
-                s.supported = [true; 4];
+                s.active = [false; COUNT];
+                s.supported = [true; COUNT];
                 s.push(LogKind::Detached);
             }
             continue;
@@ -288,6 +330,9 @@ fn run(shared: Arc<Mutex<Shared>>) {
                                 .respawn_block
                                 .zip(c.vars.respawn_log)
                                 .and_then(|(b, l)| Monitor::new(b, l, &g.sigs));
+                        }
+                        if id == CheatId::AutoFish {
+                            g.fishing = fishing::Monitor::new(&g.p, &g.sigs);
                         }
                         g.installed.insert(id, c);
                         changes.push(LogKind::On(id));
@@ -323,6 +368,11 @@ fn run(shared: Arc<Mutex<Shared>>) {
             }
             events = m.tick(&g.p, wanted.respawn);
         }
+        // Fishing.
+        let fish_events = match g.fishing.as_mut() {
+            Some(f) => f.tick(&g.p, wanted.fish_recast),
+            None => Vec::new(),
+        };
 
         if let Ok(mut s) = shared.lock() {
             for id in CheatId::ALL {
@@ -349,6 +399,15 @@ fn run(shared: Arc<Mutex<Shared>>) {
                     }
                     respawn::Event::Failed(o) => s.push(LogKind::SpawnFailed(o)),
                     respawn::Event::Skipped(o) => s.push(LogKind::SpawnSkipped(o)),
+                }
+            }
+            for e in fish_events {
+                match e {
+                    fishing::Event::Caught => {
+                        s.fish += 1;
+                        s.push(LogKind::FishCaught);
+                    }
+                    fishing::Event::Recast => s.push(LogKind::FishRecast),
                 }
             }
         }

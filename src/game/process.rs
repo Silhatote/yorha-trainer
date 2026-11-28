@@ -23,6 +23,7 @@ pub const GAME_EXE: &str = "NieRAutomata.exe";
 
 /// An open handle to the game, with its main module.
 pub struct Process {
+    pub pid: u32,
     handle: HANDLE,
     pub base: u64,
     pub size: usize,
@@ -100,7 +101,12 @@ impl Process {
             }
             let _ = CloseHandle(snap);
             match module {
-                Some((base, size)) => Some(Self { handle, base, size }),
+                Some((base, size)) => Some(Self {
+                    pid,
+                    handle,
+                    base,
+                    size,
+                }),
                 None => {
                     let _ = CloseHandle(handle);
                     None

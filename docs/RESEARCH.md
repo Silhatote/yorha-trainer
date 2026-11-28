@@ -44,6 +44,31 @@ Far items also fail an earlier gate: if `item + 0x598` has bit 0 set, the update
 resource handle at `item + 0xD18` to be loaded, and the game unloads it for distant items. The
 range cheat skips that `je` too.
 
+### The other item classes
+
+Items keep a state machine: major state at `item + 0x670`, sub-state at `+0x674` (vfunc 0x90
+just writes `+0x670..+0x67C`). State 2 is "fly to the player and get collected"
+(`0x5EB1A0` for the drop classes).
+
+| Class (objId) | vtable | Range check (vfunc 0x208) | Notes |
+| --- | --- | --- | --- |
+| drops `0x70000` | `0xC79AE8` | `0x590880` (+4.0 at `+0x7A`) | chip check A in its on-ground handler |
+| "It0001" `0x70001` | `0xC7D458` | `0x5906C0` (+4.0 at `+0xC8`) | chip check B in sub-state 3 of `0x5EC720`; sub-state 1 waits for `item + 0x840` to load |
+| world items `0x70020` | `0xC7A5E8` | `0x590880` | on-ground handler `0x5EBA70` only waits for the pick-up button |
+
+The range module re-points both `+4.0` constants and skips the two "resource loaded" waits.
+Auto-collect hooks `0x5EBA70`: when the item's own range check passes, it sets state 2.
+
+## Fishing
+
+The Pod (`pl0000`, objId `0x33001`) runs the fishing state machine in `0x6C1800`, switching
+on `pod + 0x3E24`: 1 idle, 2→3..7 cast and wait, 10/11 nibbles, **20–29 a bite**, 30→31..41
+hooked, 50..53 the catch, 60/61 and 70/71 reeling in empty. The press function (`0x629140`)
+sets 30 if the state is in 20..29 and `pod + 0x3E84` is above zero, else 60; the cast function
+(`0x629170`) sets 2 and copies the water target to `pod + 0x3E30`, which stays there. Writing
+30 during a bite hooks the fish; writing 2 in state 1 casts again at the same spot (writing 3
+directly makes the Pod cancel). The caught fish goes to `0x628E10` → the inventory add.
+
 ## Item stack limit
 
 The add-item code (`0x7CA0E0`) clamps the new quantity to `getItemMaxStack(itemTable, itemId)`

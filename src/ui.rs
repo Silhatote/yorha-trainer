@@ -8,7 +8,7 @@ use eframe::egui::{
     Ui, ViewportCommand,
 };
 
-use crate::game::cheats::{CheatId, Values};
+use crate::game::cheats::{CheatId, Values, COUNT};
 use crate::game::respawn;
 use crate::scene::{self, Scene};
 use crate::settings::{Scenery, Settings};
@@ -36,11 +36,12 @@ pub struct App {
 /// A copy of the worker's state for one frame.
 struct View {
     status: Status,
-    active: [bool; 4],
-    supported: [bool; 4],
+    active: [bool; COUNT],
+    supported: [bool; COUNT],
     log: Vec<LogEntry>,
     kills: u32,
     respawns: u32,
+    fish: u32,
 }
 
 impl App {
@@ -72,7 +73,7 @@ impl App {
                 .strip_prefix("module:")
                 .and_then(|n| n.parse::<usize>().ok())
             {
-                app.selected = n.clamp(1, 4) - 1;
+                app.selected = n.clamp(1, COUNT) - 1;
             }
             app.show_settings = v == "settings";
             app.show_credits = v == "credits";
@@ -103,6 +104,7 @@ impl App {
                 log: s.log.iter().take(30).cloned().collect(),
                 kills: s.kills,
                 respawns: s.respawns,
+                fish: s.fish,
             }
         };
         if hotkey_change {
@@ -124,6 +126,7 @@ fn wanted(s: &Settings) -> Wanted {
             delay: s.respawn_delay,
             at_death: s.respawn_at_death,
         },
+        fish_recast: s.fish_recast,
         hotkeys: s.hotkeys,
     }
 }
@@ -151,7 +154,8 @@ fn module(id: CheatId) -> Module {
             name: "AUTO-COLLECT",
             key: "F1",
             summary: "Dropped items fly to you as if the Auto-Collect Items plug-in chip were \
-                      equipped — without taking a single chip slot.",
+                      equipped — without taking a single chip slot. Items lying around the \
+                      map are pulled in too.",
         },
         CheatId::Range => Module {
             name: "COLLECTION RANGE",
@@ -171,6 +175,12 @@ fn module(id: CheatId) -> Module {
             key: "F4",
             summary: "Lifts the 99-per-item limit. Items with a limit of their own, such as key \
                       items, are left untouched.",
+        },
+        CheatId::AutoFish => Module {
+            name: "AUTO-FISH",
+            key: "F5",
+            summary: "Hooks the fish the instant it bites, so none get away. Cast once at a \
+                      fishing spot and stand still: it keeps casting again after every catch.",
         },
     }
 }
@@ -441,16 +451,19 @@ fn module_list(
     view: &View,
     now: f64,
 ) -> f32 {
-    const ROW: f32 = 58.0;
+    const ROW: f32 = 54.0;
     const HEAD: f32 = 30.0;
     let active = view.active.iter().filter(|a| **a).count();
-    let r = Rect::from_min_size(area.min, vec2(area.width(), HEAD + 4.0 * ROW + 10.0));
+    let r = Rect::from_min_size(
+        area.min,
+        vec2(area.width(), HEAD + COUNT as f32 * ROW + 10.0),
+    );
     widgets::panel(painter, r);
     widgets::header(
         painter,
         Rect::from_min_size(r.min, vec2(r.width(), HEAD)),
         "MODULES",
-        &format!("{active} / 4 ACTIVE"),
+        &format!("{active} / {COUNT} ACTIVE"),
     );
     let attached = matches!(view.status, Status::Attached { .. });
 
@@ -513,7 +526,7 @@ fn module_list(
         );
         theme::spaced(
             painter,
-            pos2(row.left() + 54.0, row.top() + 19.0),
+            pos2(row.left() + 54.0, row.top() + 18.0),
             Align2::LEFT_CENTER,
             m.name,
             theme::hud(14.0),
@@ -531,7 +544,7 @@ fn module_list(
         } else {
             ("OFF", soft)
         };
-        let dot = pos2(row.left() + 57.0, row.top() + 39.0);
+        let dot = pos2(row.left() + 57.0, row.top() + 36.0);
         painter.rect_filled(Rect::from_center_size(dot, vec2(5.0, 5.0)), 0.0, color);
         theme::spaced(
             painter,
@@ -568,7 +581,7 @@ fn module_list(
             app.selected = k;
             app.changed(now);
         }
-        if k < 3 && !selected && app.selected != k + 1 {
+        if k + 1 < COUNT && !selected && app.selected != k + 1 {
             painter.line_segment(
                 [
                     pos2(row.left() + 14.0, row.bottom()),
@@ -596,6 +609,7 @@ fn detail_panel(app: &mut App, ui: &mut Ui, painter: &Painter, r: Rect, now: f64
         CheatId::Range => 100.0,
         CheatId::Respawn => 134.0,
         CheatId::ItemCap => 118.0,
+        CheatId::AutoFish => 96.0,
     };
     let height = 30.0 + 14.0 + text_h + 32.0 + controls;
     let r = Rect::from_min_size(r.min, vec2(r.width(), height.min(r.height())));
@@ -761,6 +775,36 @@ fn detail_panel(app: &mut App, ui: &mut Ui, painter: &Painter, r: Rect, now: f64
                 INK_SOFT,
             );
         }
+        CheatId::AutoFish => {
+            changed |= widgets::checkbox(
+                ui,
+                pos2(inner.left(), y),
+                "Cast again after every catch (while you stand still)",
+                &mut s.fish_recast,
+                "fish-recast",
+            );
+            for (k, line) in [
+                "Walk away or cancel the line and it stops casting.",
+                "Bites, nibbles and big fish are all hooked on time.",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let ly = y + 40.0 + k as f32 * 24.0;
+                painter.rect_filled(
+                    Rect::from_center_size(pos2(inner.left() + 3.0, ly), vec2(5.0, 5.0)),
+                    0.0,
+                    INK_SOFT,
+                );
+                painter.text(
+                    pos2(inner.left() + 16.0, ly),
+                    Align2::LEFT_CENTER,
+                    *line,
+                    theme::body(12.5),
+                    INK,
+                );
+            }
+        }
     }
     if changed {
         app.changed(now);
@@ -854,7 +898,10 @@ fn log_panel(painter: &Painter, r: Rect, view: &View) {
         painter,
         head,
         "LOG",
-        &format!("DEFEATED {}  ·  RESPAWNED {}", view.kills, view.respawns),
+        &format!(
+            "DEFEATED {}  ·  RESPAWNED {}  ·  FISH {}",
+            view.kills, view.respawns, view.fish
+        ),
     );
     let mut y = head.bottom() + 12.0;
     if view.log.is_empty() {
@@ -929,6 +976,8 @@ fn describe(kind: &LogKind) -> (String, Tone) {
             format!("Enemy {o:05X}: the area already respawned it."),
             Tone::Plain,
         ),
+        LogKind::FishCaught => ("Fish caught.".into(), Tone::Good),
+        LogKind::FishRecast => ("Line cast again.".into(), Tone::Plain),
     }
 }
 

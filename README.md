@@ -11,10 +11,11 @@ floating support unit that reports what happens, and an event log.
 
 | Key | Module | What it does |
 | --- | ------ | ------------ |
-| F1 | **Auto-Collect without the chip** | Dropped items fly to you as if the *Auto-Collect Items* plug-in chip were equipped, without using chip space. |
-| F2 | **Collection range** | Raises the auto-collect reach (the game uses 4.5) and also picks up far items whose model the game already unloaded. |
-| F3 | **Enemy respawn** | A killed enemy comes back after a delay (default 3 s), where it died or at its original spawn point. **F6** spawns another copy of the last enemy killed. |
+| F1 | **Auto-Collect without the chip** | Dropped items fly to you as if the *Auto-Collect Items* plug-in chip were equipped, without using chip space. Items lying around the map are pulled in too. |
+| F2 | **Collection range** | Raises the auto-collect reach (the game uses 4.5) for every kind of item, including far items whose model the game already unloaded. |
+| F3 | **Enemy respawn** | A killed enemy comes back after a delay (default 3 s), at its own level, where it died or at its original spawn point, and each area keeps its population. **F6** spawns another copy of the last enemy killed. |
 | F4 | **Item stack limit** | Replaces the 99-per-item limit with your own value (default 9999). Items with their own limit, like key items, are left alone. |
+| F5 | **Auto-fish** | Hooks every bite on time, and casts again after each catch while you stand still. Cast once at a fishing spot and let it run. |
 
 The trainer connects on its own when the game opens, re-applies the modules you left on, and
 takes every change out of the game when you turn a module off or close the trainer.
@@ -24,8 +25,9 @@ takes every change out of the game when you turn a module off or close the train
 1. Download `yorha-trainer.exe` from the releases (or build it, below) and run it. No
    installation and no administrator rights needed.
 2. Open NieR:Automata. The status chip turns blue: *Connected*.
-3. Turn the modules on, in the window or with the hotkeys (F1–F4, F6). The hotkeys work from
-   anywhere while the trainer is connected; they can be turned off in the settings (the gear
+3. Turn the modules on, in the window or with the hotkeys (F1–F6). The hotkeys only work
+   while the game is the window in front and no Alt/Ctrl/Shift is held, so keys pressed in
+   other programs don't toggle anything; they can be turned off in the settings (the gear
    icon).
 
 Settings live in `%APPDATA%\yorha-trainer\config\settings.json`.
