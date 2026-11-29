@@ -16,10 +16,11 @@ pub enum CheatId {
     Respawn,
     ItemCap,
     AutoFish,
+    MoveSpeed,
 }
 
 /// How many modules there are.
-pub const COUNT: usize = 5;
+pub const COUNT: usize = 6;
 
 impl CheatId {
     pub const ALL: [CheatId; COUNT] = [
@@ -28,6 +29,7 @@ impl CheatId {
         CheatId::Respawn,
         CheatId::ItemCap,
         CheatId::AutoFish,
+        CheatId::MoveSpeed,
     ];
 }
 
@@ -50,6 +52,8 @@ pub struct Vars {
     pub range: Option<u64>,
     /// Item stack limit (u32).
     pub item_cap: Option<u64>,
+    /// Movement speed multiplier (float).
+    pub move_speed: Option<u64>,
     /// Respawn shared block (see `respawn::Block`).
     pub respawn_block: Option<u64>,
     /// Respawn log (128 records of 0x100 bytes).
@@ -107,14 +111,16 @@ pub fn install(id: CheatId, p: &Process, s: &Sigs, settings: &Values) -> Result<
         // Auto-fish changes no code: the trainer drives the Pod's state (see `fishing.rs`).
         CheatId::AutoFish if s.auto_fish_ok() => Ok(Installed::new()),
         CheatId::AutoFish => Err(missing()),
+        CheatId::MoveSpeed => move_speed(p, s, settings.move_speed),
     }
 }
 
 /// The live values the cheats use.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Values {
     pub range: f32,
     pub item_cap: u32,
+    pub move_speed: f32,
 }
 
 fn missing() -> String {
@@ -267,6 +273,69 @@ fn item_cap(p: &Process, s: &Sigs, cap: u32) -> Result<Installed, String> {
         Err(e) => return c.fail(p, e),
     };
     if let Err(e) = c.patch(p, func, &jump) {
+        return c.fail(p, e);
+    }
+    Ok(c)
+}
+
+/// Movement comes from the animations' root motion, which one function applies to every
+/// entity, scaled by a float of the motion (`[rcx+90]`, normally 1.0). The hook multiplies
+/// that scale by our value when the entity is the character the player controls (looked up
+/// through the player handle, so it follows character switches and area loads).
+fn move_speed(p: &Process, s: &Sigs, value: f32) -> Result<Installed, String> {
+    let (Some(func), Some(handle), Some(count), Some(table)) =
+        (s.root_motion, s.player_handle, s.handle_count, s.handle_table)
+    else {
+        return Err(missing());
+    };
+    let site = func + 0x21;
+    let mut c = Installed::new();
+    let Some(mem) = p.alloc_near(site, 0x1000) else {
+        return Err("could not allocate memory in the game".into());
+    };
+    c.allocs.push(mem);
+    p.write_f32(mem, value);
+    c.vars.move_speed = Some(mem);
+
+    let hook = mem + 0x10;
+    let mut a = Asm::new(hook);
+    a.bytes(&[0xF3, 0x0F, 0x10, 0x81, 0x90, 0x00, 0x00, 0x00]); // movss xmm0,[rcx+90]
+    a.bytes(&[0x48, 0x8B, 0xFA]); //                          mov rdi,rdx
+    a.bytes(&[0x41, 0x53]); //                                push r11
+    a.bytes(&[0x8B, 0x05]).rel32(Target::Abs(handle), 0); //  mov eax,[playerHandle]
+    a.bytes(&[0x85, 0xC0]); //                                test eax,eax
+    a.bytes(&[0x74]).rel8("done"); //                         jz done
+    a.bytes(&[0x44, 0x8B, 0xD8]); //                          mov r11d,eax
+    a.bytes(&[0xC1, 0xE8, 0x08]); //                          shr eax,8
+    a.bytes(&[0x0F, 0xB7, 0xC0]); //                          movzx eax,ax
+    a.bytes(&[0x3B, 0x05]).rel32(Target::Abs(count), 0); //   cmp eax,[count]
+    a.bytes(&[0x73]).rel8("done"); //                         jae done
+    a.bytes(&[0x48, 0xC1, 0xE0, 0x04]); //                    shl rax,4
+    a.bytes(&[0x48, 0x03, 0x05]).rel32(Target::Abs(table), 0); // add rax,[table]
+    a.bytes(&[0x44, 0x3B, 0x18]); //                          cmp r11d,[rax]  (live handle?)
+    a.bytes(&[0x75]).rel8("done"); //                         jne done
+    a.bytes(&[0x48, 0x8B, 0x40, 0x08]); //                    mov rax,[rax+8]  (info)
+    a.bytes(&[0x48, 0x85, 0xC0]); //                          test rax,rax
+    a.bytes(&[0x74]).rel8("done"); //                         jz done
+    a.bytes(&[0x48, 0x8B, 0x40, 0x60]); //                    mov rax,[rax+60] (entity)
+    a.bytes(&[0x48, 0x3B, 0x41, 0x10]); //                    cmp rax,[rcx+10]
+    a.bytes(&[0x75]).rel8("done"); //                         jne done
+    a.bytes(&[0xF3, 0x0F, 0x59, 0x05]).rel32(Target::Abs(mem), 0); // mulss xmm0,[speed]
+    a.label("done");
+    a.bytes(&[0x41, 0x5B]); //                                pop r11
+    a.bytes(&[0xE9]).rel32(Target::Abs(site + 11), 0); //     jmp back
+    let code = match a.finish() {
+        Ok(code) => code,
+        Err(e) => return c.fail(p, e),
+    };
+    if !p.write(hook, &code) {
+        return c.fail(p, "could not write the hook");
+    }
+    let jump = match jmp_patch(site, hook, 11) {
+        Ok(j) => j,
+        Err(e) => return c.fail(p, e),
+    };
+    if let Err(e) = c.patch(p, site, &jump) {
         return c.fail(p, e);
     }
     Ok(c)

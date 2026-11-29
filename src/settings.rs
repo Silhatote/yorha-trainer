@@ -30,8 +30,10 @@ pub struct Settings {
     pub item_cap_on: bool,
     pub auto_fish_on: bool,
     pub fish_recast: bool,
+    pub move_speed_on: bool,
     pub range: f32,
     pub item_cap: u32,
+    pub move_speed: f32,
     pub respawn_auto: bool,
     pub respawn_delay: f32,
     pub respawn_at_death: bool,
@@ -50,8 +52,10 @@ impl Default for Settings {
             item_cap_on: false,
             auto_fish_on: false,
             fish_recast: true,
+            move_speed_on: false,
             range: 100.0,
             item_cap: 9999,
+            move_speed: 2.0,
             respawn_auto: true,
             respawn_delay: 3.0,
             respawn_at_death: true,
@@ -67,6 +71,7 @@ impl Settings {
             CheatId::Respawn => self.respawn_on,
             CheatId::ItemCap => self.item_cap_on,
             CheatId::AutoFish => self.auto_fish_on,
+            CheatId::MoveSpeed => self.move_speed_on,
         }
     }
 
@@ -77,6 +82,7 @@ impl Settings {
             CheatId::Respawn => self.respawn_on = on,
             CheatId::ItemCap => self.item_cap_on = on,
             CheatId::AutoFish => self.auto_fish_on = on,
+            CheatId::MoveSpeed => self.move_speed_on = on,
         }
     }
 

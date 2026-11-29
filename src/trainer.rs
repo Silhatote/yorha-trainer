@@ -175,17 +175,19 @@ impl Game {
             CheatId::Respawn => self.sigs.respawn_ok(),
             CheatId::ItemCap => self.sigs.item_cap_ok(),
             CheatId::AutoFish => self.sigs.auto_fish_ok(),
+            CheatId::MoveSpeed => self.sigs.move_speed_ok(),
         })
     }
 }
 
-const HOTKEYS: [(i32, Option<CheatId>); 6] = [
+const HOTKEYS: [(i32, Option<CheatId>); 7] = [
     (0x70, Some(CheatId::AutoCollect)), // F1
     (0x71, Some(CheatId::Range)),       // F2
     (0x72, Some(CheatId::Respawn)),     // F3
     (0x73, Some(CheatId::ItemCap)),     // F4
     (0x74, Some(CheatId::AutoFish)),    // F5
     (0x75, None),                       // F6: respawn the last enemy killed
+    (0x76, Some(CheatId::MoveSpeed)),   // F7
 ];
 
 fn key_down(vk: i32) -> bool {
@@ -346,15 +348,16 @@ fn run(shared: Arc<Mutex<Shared>>) {
         }
 
         // Live values.
-        if g.values
-            .is_none_or(|v| v.range != wanted.values.range || v.item_cap != wanted.values.item_cap)
-        {
+        if g.values != Some(wanted.values) {
             for c in g.installed.values() {
                 if let Some(a) = c.vars.range {
                     g.p.write_f32(a, wanted.values.range);
                 }
                 if let Some(a) = c.vars.item_cap {
                     g.p.write_u32(a, wanted.values.item_cap);
+                }
+                if let Some(a) = c.vars.move_speed {
+                    g.p.write_f32(a, wanted.values.move_speed);
                 }
             }
             g.values = Some(wanted.values);

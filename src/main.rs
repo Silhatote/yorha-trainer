@@ -23,8 +23,8 @@ fn main() -> eframe::Result {
     let viewport = egui::ViewportBuilder::default()
         .with_title("YoRHa Trainer")
         .with_app_id("yorha-trainer")
-        .with_inner_size([1120.0, 730.0])
-        .with_min_inner_size([920.0, 620.0])
+        .with_inner_size([1120.0, 790.0])
+        .with_min_inner_size([920.0, 680.0])
         .with_decorations(false)
         .with_icon(icon);
     let options = eframe::NativeOptions {

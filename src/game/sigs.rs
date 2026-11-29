@@ -47,6 +47,9 @@ const PLAYER_HANDLE: &str = "4C 63 E2 4C 8B F9 48 8D 15 ?? ?? ?? ?? 48 8D 4C 24 
 /// The Pod's "fishing button pressed" function: `mov eax,[rcx+state]; sub eax,14 (bite
 /// states 20..29); ...; mov [rcx+state],1E (hooked)`.
 const FISH_PRESS: &str = "8B 81 24 3E 00 00 83 E8 14 83 F8 09 77 17 0F 57 C0 0F 2F 81 84 3E 00 00 73 0B C7 81 24 3E 00 00 1E 00 00 00 C3";
+/// Applies an animation's root motion to its entity: `movss xmm0,[rcx+90]` (a scale, 1.0 by
+/// default; the entity is at `rcx+10`) at +0x21, followed by `mov rdi,rdx` (11 bytes in all).
+const ROOT_MOTION: &str = "48 89 5C 24 10 57 48 81 EC 80 00 00 00 0F 29 74 24 70 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 60 F3 0F 10 81 90 00 00 00 48 8B FA 0F 2E 05 ?? ?? ?? ?? 48 8B D9";
 /// Entity handle lookup: the table's count and pointer globals.
 const HANDLE_TABLE: &str =
     "8B 11 85 D2 74 ?? 8B C2 C1 F8 08 0F B7 C8 3B 0D ?? ?? ?? ?? 73 ?? 48 C1 E1 04 48 03 0D";
@@ -73,6 +76,7 @@ pub struct Sigs {
     pub handle_table: Option<u64>,
     pub player_handle: Option<u64>,
     pub fish_press: Option<u64>,
+    pub root_motion: Option<u64>,
 }
 
 impl Sigs {
@@ -109,6 +113,7 @@ impl Sigs {
             handle_table: handles.map(|h| rip_target(&image, base, h + 20, 3, 7)),
             player_handle: at(PLAYER_HANDLE).map(|o| rip_target(&image, base, o + 6, 3, 7)),
             fish_press: abs(at(FISH_PRESS)),
+            root_motion: abs(at(ROOT_MOTION)),
         })
     }
 
@@ -125,6 +130,12 @@ impl Sigs {
     }
     pub fn auto_fish_ok(&self) -> bool {
         self.fish_press.is_some()
+            && self.player_handle.is_some()
+            && self.handle_count.is_some()
+            && self.handle_table.is_some()
+    }
+    pub fn move_speed_ok(&self) -> bool {
+        self.root_motion.is_some()
             && self.player_handle.is_some()
             && self.handle_count.is_some()
             && self.handle_table.is_some()

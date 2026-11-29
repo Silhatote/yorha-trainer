@@ -69,6 +69,16 @@ sets 30 if the state is in 20..29 and `pod + 0x3E84` is above zero, else 60; the
 30 during a bite hooks the fish; writing 2 in state 1 casts again at the same spot (writing 3
 directly makes the Pod cancel). The caught fish goes to `0x628E10` → the inventory add.
 
+## Move speed
+
+Characters move by their animations' root motion. `0x1B2E90(motion, delta)` applies one
+frame of it: it scales the delta by the float at `motion + 0x90` (1.0 by default, so the
+multiply is skipped), then by the vector at `+0xA0`, rotates it and adds it to the entity's
+position (`entity = [motion + 0x10]`; for the player the motion sits at `player + 0x21CF0`).
+Writing 2.0 to that float doubles running, dodging and attack lunges. The function serves
+every entity, so the trainer hooks the `movss xmm0,[rcx+90]` and multiplies only when
+`[rcx+10]` is the entity behind the player handle (`0x12505DC`).
+
 ## Item stack limit
 
 The add-item code (`0x7CA0E0`) clamps the new quantity to `getItemMaxStack(itemTable, itemId)`

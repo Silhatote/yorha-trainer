@@ -120,6 +120,7 @@ fn wanted(s: &Settings) -> Wanted {
         values: Values {
             range: s.range,
             item_cap: s.item_cap,
+            move_speed: s.move_speed,
         },
         respawn: respawn::Options {
             auto: s.respawn_auto,
@@ -181,6 +182,13 @@ fn module(id: CheatId) -> Module {
             key: "F5",
             summary: "Hooks the fish the instant it bites, so none get away. Cast once at a \
                       fishing spot and stand still: it keeps casting again after every catch.",
+        },
+        CheatId::MoveSpeed => Module {
+            name: "MOVE SPEED",
+            key: "F7",
+            summary: "Multiplies how far your character travels with every step. Dodges, \
+                      dashes and attack lunges cover more ground too. Only the character you \
+                      control is affected.",
         },
     }
 }
@@ -610,6 +618,7 @@ fn detail_panel(app: &mut App, ui: &mut Ui, painter: &Painter, r: Rect, now: f64
         CheatId::Respawn => 134.0,
         CheatId::ItemCap => 118.0,
         CheatId::AutoFish => 96.0,
+        CheatId::MoveSpeed => 100.0,
     };
     let height = 30.0 + 14.0 + text_h + 32.0 + controls;
     let r = Rect::from_min_size(r.min, vec2(r.width(), height.min(r.height())));
@@ -803,6 +812,34 @@ fn detail_panel(app: &mut App, ui: &mut Ui, painter: &Painter, r: Rect, now: f64
                     theme::body(12.5),
                     INK,
                 );
+            }
+        }
+        CheatId::MoveSpeed => {
+            label(
+                painter,
+                y + 4.0,
+                "MULTIPLIER",
+                &format!("{:.1}×", s.move_speed),
+                "GAME DEFAULT 1.0×",
+            );
+            let sl = Rect::from_min_size(pos2(inner.left(), y + 26.0), vec2(inner.width(), 22.0));
+            changed |= widgets::slider(
+                ui,
+                sl,
+                &mut s.move_speed,
+                1.0,
+                5.0,
+                false,
+                0.1,
+                "speed-slider",
+            );
+            let presets = ["1.5×", "2×", "3×", "4×", "5×"];
+            let values = [1.5, 2.0, 3.0, 4.0, 5.0];
+            let sel = values.iter().position(|v| (*v - s.move_speed).abs() < 0.05);
+            let seg = Rect::from_min_size(pos2(inner.left(), y + 64.0), vec2(inner.width(), 28.0));
+            if let Some(k) = widgets::segmented(ui, seg, &presets, sel, "speed-presets") {
+                s.move_speed = values[k];
+                changed = true;
             }
         }
     }
