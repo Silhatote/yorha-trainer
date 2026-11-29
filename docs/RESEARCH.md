@@ -75,6 +75,12 @@ The add-item code (`0x7CA0E0`) clamps the new quantity to `getItemMaxStack(itemT
 (`0x7E49D0`), which reads the max from the item's data entry (`+0x08`, 99 for normal items). The
 trainer wraps that function: when it returns 99, it returns the chosen limit instead.
 
+The menus assume two digits in a few places: the shop's quantity text (`0x8FB4ED`) and two
+item-count helpers (`0x8EC040`, `0x8F3B30`) print `"%d"` with `sprintf_s` into a **4-byte**
+buffer. At 1000 the CRT's invalid-parameter handler fast-fails the game (`0xC0000409`,
+subcode 5). Each buffer has 8 free bytes behind it (a local followed by an unused one, or the
+caller's home area), so the module raises those sizes to 8 while it is on.
+
 ## Enemy respawn
 
 - Entities live in a handle table (count at `0x1029850`, pointer at `0x1029860`, 16-byte

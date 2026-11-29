@@ -222,13 +222,20 @@ fn range(p: &Process, s: &Sigs, value: f32) -> Result<Installed, String> {
 }
 
 /// Wraps getItemMaxStack: when it returns 99 (the normal stack limit) it returns our value.
+/// The menus print some counts into 4-byte buffers with sprintf_s, which aborts the game on
+/// "1000"; those buffers get 8 bytes (room for 7 digits) while the cheat is on.
 fn item_cap(p: &Process, s: &Sigs, cap: u32) -> Result<Installed, String> {
-    let Some(func) = s.item_max_stack else {
+    let (Some(func), Some(sizes)) = (s.item_max_stack, s.count_text_sizes) else {
         return Err(missing());
     };
     let mut c = Installed::new();
+    for site in sizes {
+        if let Err(e) = c.patch(p, site, &[8]) {
+            return c.fail(p, e);
+        }
+    }
     let Some(mem) = p.alloc_near(func, 0x1000) else {
-        return Err("could not allocate memory in the game".into());
+        return c.fail(p, "could not allocate memory in the game");
     };
     c.allocs.push(mem);
     p.write_u32(mem, cap);

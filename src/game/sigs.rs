@@ -24,6 +24,13 @@ const MODEL_GATE: &str =
     "48 8D 8B 18 0D 00 00 E8 ?? ?? ?? ?? 85 C0 0F 84 ?? ?? ?? ?? 83 BB 30 0D 00 00 00";
 /// getItemMaxStack(itemTable, itemId).
 const ITEM_MAX_STACK: &str = "48 89 5C 24 08 57 48 83 EC 20 8B FA 48 8B D9 E8 ?? ?? ?? ?? 83 F8 07 0F 87 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? 48 98 44 8B 84 81 ?? ?? ?? ?? 4C 03 C1 41 FF E0 48 8D 93 B0 01 00 00 44 8B C7 48 8B CB E8 ?? ?? ?? ?? 8B 40 08";
+/// The shop's quantity text: `mov r9d,ebp; mov [rsp+20],0; mov edx,4; lea rcx,[rsp+20];
+/// call sprintf_s` — "%d" into a 4-byte buffer, so 1000 or more aborts the game. The size's
+/// immediate sits at +0x0C; the 8 bytes at `rsp+20` are free.
+const SHOP_QTY_TEXT: &str = "44 8B CD C7 44 24 20 00 00 00 00 BA 04 00 00 00 48 8D 4C 24 20 E8";
+/// Two item-count text helpers (menus) with the same 4-byte "%d" buffer, in their caller's
+/// 32-byte home area; the size's immediate sits at +0x1A.
+const COUNT_TEXT: &str = "40 53 48 83 EC 20 48 8B D9 C7 44 24 30 00 00 00 00 44 8B CA 48 8D 4C 24 30 BA 04 00 00 00 4C 8D 05 ?? ?? ?? ?? E8";
 /// The tail of CreateEntity's wrapper: `call create; add rsp,88; ret` (the hook goes on the
 /// `add` at +0x15; the wrapper itself starts 0x47 bytes before the match).
 const CREATE_ENTITY_RET: &str =
@@ -54,6 +61,8 @@ pub struct Sigs {
     pub item_b_load_wait: Option<u64>,
     pub model_gate: Option<u64>,
     pub item_max_stack: Option<u64>,
+    /// The size immediates of the 4-byte number buffers (see `SHOP_QTY_TEXT`).
+    pub count_text_sizes: Option<[u64; 3]>,
     pub create_entity_ret: Option<u64>,
     pub layout_slot_update: Option<u64>,
     pub chip_level: Option<u64>,
@@ -76,6 +85,11 @@ impl Sigs {
 
         let spawner = at(LAYOUT_SPAWNER);
         let handles = at(HANDLE_TABLE).map(|o| o + 6);
+        let counts = Pattern::parse(COUNT_TEXT).find_all(&image);
+        let count_text_sizes = match (at(SHOP_QTY_TEXT), counts.as_slice()) {
+            (Some(shop), [a, b]) => Some([shop + 0x0C, a + 0x1A, b + 0x1A].map(|o| base + o as u64)),
+            _ => None,
+        };
         Some(Self {
             auto_collect_a: abs(at(AUTO_COLLECT_A)),
             auto_collect_b: abs(at(AUTO_COLLECT_B)),
@@ -85,6 +99,7 @@ impl Sigs {
             item_b_load_wait: abs(at(ITEM_B_LOAD_WAIT)),
             model_gate: abs(at(MODEL_GATE)),
             item_max_stack: abs(at(ITEM_MAX_STACK)),
+            count_text_sizes,
             create_entity_ret: abs(at(CREATE_ENTITY_RET)),
             layout_slot_update: abs(at(LAYOUT_SLOT_UPDATE)),
             chip_level: abs(at(CHIP_LEVEL)),
@@ -114,8 +129,9 @@ impl Sigs {
             && self.handle_count.is_some()
             && self.handle_table.is_some()
     }
+    /// Without the number-buffer fix, a stack of 1000+ crashes the shop, so both are needed.
     pub fn item_cap_ok(&self) -> bool {
-        self.item_max_stack.is_some()
+        self.item_max_stack.is_some() && self.count_text_sizes.is_some()
     }
     pub fn respawn_ok(&self) -> bool {
         self.create_entity_ret.is_some()
